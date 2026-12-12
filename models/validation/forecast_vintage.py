@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,22 @@ def parse_utc(value: str | datetime, label: str) -> datetime:
     if parsed.tzinfo is None:
         raise ValueError(f"{label} must be timezone-aware.")
     return parsed.astimezone(timezone.utc)
+
+
+# ENTSO-E answers historical queries with <createdDateTime> set to the moment
+# the API response was generated, not the original publication time. The
+# collector (services/api/market_inputs._available_at_timestamp) detects this
+# and then relies on the regulatory day-ahead publication deadline. That basis
+# is accepted here too, so collector and validator apply the same rule.
+REGULATORY_DEADLINE_BASIS = "ENTSOE_REGULATORY_GATE_CLOSURE_BEFORE_CUTOFF"
+
+
+def _published_by_origin(
+    published: Any, origin: datetime, label: str, basis: Any = None
+) -> bool:
+    if basis == REGULATORY_DEADLINE_BASIS:
+        return True
+    return bool(published) and parse_utc(published, label) <= origin
 
 
 def validate_forecast_vintage(
@@ -59,7 +75,9 @@ def validate_forecast_vintage(
         if record.get("available_at_forecast_origin") is not True:
             raise ValueError(f"{area} load forecast was not verified as available at forecast origin.")
         published = record.get("published_at_utc")
-        if not published or parse_utc(published, f"{area} load publication") > origin:
+        if not _published_by_origin(
+            published, origin, f"{area} load publication", record.get("availability_basis")
+        ):
             raise ValueError(f"{area} load forecast publication is after forecast origin or unknown.")
 
     renewable_inputs = market.get("renewable_forecast_inputs", {})
@@ -76,7 +94,9 @@ def validate_forecast_vintage(
             raise ValueError(f"{area} A69 forecast has no timestamped generation series.")
         for psr_type, item in series.items():
             published = item.get("published_at_utc")
-            if not published or parse_utc(published, f"{area} A69 {psr_type} publication") > origin:
+            if not _published_by_origin(
+                published, origin, f"{area} A69 {psr_type} publication", item.get("availability_basis")
+            ):
                 raise ValueError(
                     f"{area} A69 {psr_type} forecast publication is after forecast origin or unknown."
                 )
@@ -90,5 +110,16 @@ def validate_forecast_vintage(
         if record.get("available_at_forecast_origin") is not True:
             raise ValueError(f"Boundary price proxy for {zone} was not available at forecast origin.")
         published = record.get("published_at_utc")
-        if not published or parse_utc(published, f"{zone} boundary-price publication") > origin:
+        if not _published_by_origin(
+            published, origin, f"{zone} boundary-price publication", record.get("availability_basis")
+        ):
             raise ValueError(f"Boundary price proxy for {zone} is after forecast origin or publication is unknown.")
+    if market.get("hydro_water_value_method") in {"market_implied", "market_ladder"}:
+        meta = market.get("hydro_water_value_inputs") or {}
+        if meta.get("only_origin_available_days_used") is not True:
+            raise ValueError("Market-implied water values are not restricted to prices published by the origin.")
+        latest = meta.get("latest_day_used")
+        if delivery_value and latest:
+            target_day = parse_utc(delivery_value, "delivery_start_utc").astimezone(ZoneInfo("Europe/Oslo")).date()
+            if date.fromisoformat(latest) >= target_day:
+                raise ValueError("Market-implied water value uses prices of the delivery day itself (look-ahead).")

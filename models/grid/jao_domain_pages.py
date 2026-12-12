@@ -1,8 +1,45 @@
 """Paged retrieval and completeness validation for JAO UTC-hour or delivery-day domains."""
 from __future__ import annotations
 
+import gzip
+import json
+import os
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable
+
+# Extra waits at the smallest Take before a day download is abandoned. JAO
+# usually recovers from HTTP 500 overload within a minute or two.
+RESUME_WAITS_SECONDS = (30.0, 60.0, 120.0, 180.0)
+
+
+def _read_cached_page(cache_dir: Path | None, skip: int) -> dict[str, Any] | None:
+    if cache_dir is None:
+        return None
+    path = cache_dir / f"skip_{skip:07d}.json.gz"
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as source:
+            payload = json.load(source)
+    except (OSError, ValueError):
+        return None
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list) and payload["data"]:
+        return payload
+    return None
+
+
+def _write_cached_page(cache_dir: Path | None, skip: int, payload: dict[str, Any]) -> None:
+    if cache_dir is None or not payload.get("data"):
+        return
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        final = cache_dir / f"skip_{skip:07d}.json.gz"
+        temporary = final.with_suffix(".tmp")
+        with gzip.open(temporary, "wt", encoding="utf-8") as target:
+            json.dump(payload, target)
+        os.replace(temporary, final)  # never leave a half-written page
+    except OSError as error:
+        print(f"[jao:day-page] could not checkpoint skip={skip}: {error}", flush=True)
 
 
 def fetch_hour_uncached(
@@ -209,6 +246,7 @@ def fetch_day_uncached(
     normalize_records: Callable[[dict[str, Any]], list[dict[str, Any]]],
     page_size: int,
     max_pages: int,
+    page_cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch one complete Oslo delivery day, then group normalized CNECs by MTU.
 
@@ -242,14 +280,19 @@ def fetch_day_uncached(
     min_page_size = min(current_page_size, 2500)
     max_total_pages = max(max_pages, 200)
     page_size_reductions: list[dict[str, Any]] = []
+    resume_attempts = 0
+    cached_page_count = 0
+    successes_at_size = 0
 
     while page_index < max_total_pages:
         # The configured page budget only applies at the configured page size;
         # a reduced Take needs proportionally more pages.
         if current_page_size == page_size and page_index >= max_pages:
             break
+        page_started = time.perf_counter()
+        cached_payload = _read_cached_page(page_cache_dir, skip)
         try:
-            payload = request_json(
+            payload = cached_payload if cached_payload is not None else request_json(
                 domain_url,
                 {"FromUtc": iso_z(start, milliseconds=True),
                  "ToUtc": iso_z(end, milliseconds=True),
@@ -261,13 +304,26 @@ def fetch_day_uncached(
                     f"{start.isoformat()} to {end.isoformat()}, page {page_index + 1}, take {current_page_size})"
                 ),
                 timeout_seconds=timeout_seconds,
+                # Oversized page: no same-size retries, fall back to a smaller Take instead.
+                retries=0 if current_page_size > min_page_size else None,
             )
         except RuntimeError as error:
             # Fallback: JAO refused or timed out on a large response. Retry the
             # SAME Skip offset with a 4x smaller Take (never below min_page_size).
             # Rows already received stay valid, so pagination continues from `skip`.
             if current_page_size <= min_page_size:
-                raise
+                # Already at the smallest Take: wait for JAO to recover and
+                # retry the same Skip. Pages already received are kept (and
+                # checkpointed on disk), so nothing is downloaded twice.
+                if resume_attempts >= len(RESUME_WAITS_SECONDS):
+                    raise
+                wait = RESUME_WAITS_SECONDS[resume_attempts]
+                resume_attempts += 1
+                print(f"[jao:day-page] skip={skip} take={current_page_size} failed; "
+                      f"waiting {wait:.0f}s before resume {resume_attempts}/{len(RESUME_WAITS_SECONDS)}: "
+                      f"{str(error)[:120]}", flush=True)
+                time.sleep(wait)
+                continue
             reduced = max(min_page_size, current_page_size // 4)
             page_size_reductions.append({
                 "page_index": page_index,
@@ -276,8 +332,20 @@ def fetch_day_uncached(
                 "to_take": reduced,
                 "reason": str(error)[:300],
             })
+            print(f"[jao:day-page] take={current_page_size} failed after "
+                  f"{time.perf_counter() - page_started:.1f}s -> take={reduced}: {str(error)[:120]}", flush=True)
             current_page_size = reduced
+            successes_at_size = 0
             continue
+        if cached_payload is not None:
+            cached_page_count += 1
+        else:
+            resume_attempts = 0
+            if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                _write_cached_page(page_cache_dir, skip, payload)
+        print(f"[jao:day-page] page={page_index + 1} take={current_page_size} skip={skip} "
+              f"seconds={time.perf_counter() - page_started:.1f}"
+              f"{' (disk cache)' if cached_payload is not None else ''}", flush=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
             raise RuntimeError(
                 f"JAO finalComputation day response on page {page_index + 1} "
@@ -332,6 +400,14 @@ def fetch_day_uncached(
         skip += len(page_rows)
         if not page_rows:
             break
+        # A fallback to a smaller Take is usually a transient JAO hiccup. After
+        # three good pages, grow back towards the configured size: large pages
+        # deliver far more rows per second than small ones.
+        if cached_payload is None and current_page_size < page_size:
+            successes_at_size += 1
+            if successes_at_size >= 3:
+                current_page_size = min(page_size, current_page_size * 2)
+                successes_at_size = 0
         if expected_row_count is not None:
             if skip >= expected_row_count:
                 break
@@ -428,6 +504,7 @@ def fetch_day_uncached(
         "total_rows_with_filter": total_rows_with_filter_meta,
         "page_size_used": current_page_size,
         "page_size_reductions": page_size_reductions,
+        "cached_page_count": cached_page_count,
         "normalized_record_count": len(normalized_records),
         "expected_mtu_count": expected_mtu_count,
         "mtus_with_records": len(records_by_mtu),

@@ -10,6 +10,7 @@ ex-post and may use realized inputs.
 from __future__ import annotations
 
 import math
+import os
 import time
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -223,7 +224,11 @@ class MultiPeriodFlowBasedDispatchLP:
                     if observed_mw > self._finite_number(generator["capacity_mw"], f"capacity {generator_id}", minimum=0.0) + 1e-6:
                         raise ValueError(f"Observed wind generation exceeds configured capacity for {generator_id} at MTU {t}.")
                     lower = upper = observed_mw
-                cost = self._finite_number(generator["marginal_cost_eur"], f"cost {generator_id}")
+                # Market-implied ladder (if supplied) replaces the assets.yaml cost.
+                cost = self._finite_number(
+                    market.get("generator_cost_override_eur_mwh", {}).get(generator_id, generator["marginal_cost_eur"]),
+                    f"cost {generator_id}",
+                )
                 if "hydro" in str(generator["fuel_type"]).lower():
                     cost += self._finite_number(market.get("hydro_cost_shift_eur_mwh", {}).get(area, 0.0), f"hydro shift {area} MTU {t}")
                 if lower > upper + 1e-8:
@@ -272,7 +277,13 @@ class MultiPeriodFlowBasedDispatchLP:
         market_ramp_constraints, market_ramp_descriptors = add_market_ramping_constraints(
             net_position, zones, count
         )
-        constraints.extend(market_ramp_constraints)
+        # Experiment switch: GREENPULSE_B_DISABLE_RAMPING=1 solves B without
+        # the inter-MTU ramp limits, to measure how much they change prices.
+        ramping_enabled = os.getenv("GREENPULSE_B_DISABLE_RAMPING", "").strip() not in {"1", "true", "yes"}
+        if ramping_enabled:
+            constraints.extend(market_ramp_constraints)
+        else:
+            market_ramp_constraints = []
 
         hydro_generator_indices = {
             area: [
@@ -541,7 +552,10 @@ class MultiPeriodFlowBasedDispatchLP:
             max(
                 (float(item["violation_mw"]) for item in market_ramping["by_mtu"][t]["ramp_constraints"]),
                 default=0.0,
-            )
+            ) if ramping_enabled else 0.0
+            # With GREENPULSE_B_DISABLE_RAMPING the ramp limits are not part of
+            # the LP, so their "violations" are reported as diagnostics only
+            # and must not mark the solution as numerically infeasible.
             for t in range(count)
         ]
         mw_residual_by_mtu = [
@@ -629,6 +643,7 @@ class MultiPeriodFlowBasedDispatchLP:
             ),
             "hydro_energy_budgets": hydro_usage,
             "market_ramping_constraints": market_ramp_descriptors,
+            "market_ramping_enabled": ramping_enabled,
             "market_ramping_diagnostics": market_ramping,
             "diagnostics": {
                 "max_area_balance_residual_mw": round(max_balance_residual, 8),

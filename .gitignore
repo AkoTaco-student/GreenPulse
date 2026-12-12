@@ -23,3 +23,7 @@ core/cpp/waterfall.mkv
 core/cpp/stream.mkv
 core/cpp/forest.mkv
 models/dispatch/temp*
+# JAO raw-page checkpoints (re-downloadable)
+data/jao_pages/
+# Past-day ENTSO-E A44 prices cached for water values (re-downloadable)
+data/processed/a44_cache/

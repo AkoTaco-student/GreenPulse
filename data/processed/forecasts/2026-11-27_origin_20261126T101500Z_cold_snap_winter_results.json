@@ -10306,7 +10306,7 @@
   },
   "timings": {
     "snapshot_cache_hit": true,
-    "collection_or_cache_load_seconds": 0.542092,
+    "collection_or_cache_load_seconds": 0.707396,
     "collection_stages": {
       "parallel_source_collection_seconds": 76.851902,
       "prefetch_seconds": 29.225094,
@@ -10337,10 +10337,10 @@
       "a44_http_requests": 0,
       "a44_http_elapsed_seconds": 0.0
     },
-    "approach_b_seconds": 4.197181,
+    "approach_b_seconds": 8.234869,
     "approach_a_seconds": 0.0,
-    "solver_stage_seconds": 4.197257,
-    "total_seconds": 4.740696
+    "solver_stage_seconds": 8.234994,
+    "total_seconds": 8.94552
   },
   "models": {
     "A": {
@@ -116222,7 +116222,7 @@
           "start_utc": "2026-11-26T23:00:00Z",
           "end_utc": "2026-11-27T22:45:00Z",
           "input_interval_count": 96,
-          "elapsed_seconds": 4.197181,
+          "elapsed_seconds": 8.234869,
           "result": {
             "status": "optimal",
             "feasible": true,
@@ -116231,10 +116231,10 @@
             "model_scope": "NORWAY_ZONAL_DISPATCH_WITH_FORECAST_BOUNDARIES_AND_OPTIONAL_HYDRO_ENERGY_COUPLING",
             "solver": "MOSEK",
             "timings": {
-              "model_build_seconds": 0.473618,
-              "cvxpy_solve_wall_seconds": 3.510573,
+              "model_build_seconds": 0.447202,
+              "cvxpy_solve_wall_seconds": 7.167773,
               "solver_setup_seconds": null,
-              "solver_solve_seconds": 0.107695
+              "solver_solve_seconds": 0.336399
             },
             "objective_eur": -6575232.0294,
             "currency_unit": "EUR/MWh",
@@ -252741,7 +252741,7 @@
           }
         }
       ],
-      "elapsed_seconds": 4.197181
+      "elapsed_seconds": 8.234869
     }
   },
   "warnings": [

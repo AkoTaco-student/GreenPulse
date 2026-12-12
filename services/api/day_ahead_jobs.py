@@ -52,6 +52,7 @@ def submit_day_ahead_job(
     mode: str = "FORECAST",
     scenario_id: str = "normal_base",
     refresh_inputs: bool = False,
+    water_value_method: str | None = None,
 ) -> dict[str, Any]:
     job_id = str(uuid4())
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -63,6 +64,7 @@ def submit_day_ahead_job(
         "mode": mode,
         "scenario_id": scenario_id,
         "refresh_inputs": refresh_inputs,
+        "water_value_method": water_value_method,
     }
     with _LOCK:
         _JOBS[job_id] = {

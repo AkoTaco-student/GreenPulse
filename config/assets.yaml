@@ -1,18 +1,35 @@
 # Generatorressurser for norske budområder (NO1–NO5).
 # Hydro marginal costs are explicit educational water-value assumptions, not bids.
+# Reservoir hydro is split into blocks (equal cost per zone except the NO4
+# ladder). With water_value_method: market_ladder each block is priced from a
+# quantile of the zone's recent day-ahead prices, which gives the supply curve a slope.
 # Aggregate min_mw values are zero unless a verified must-run profile is supplied;
 # arbitrary fleet minima can make this zonal LP artificially infeasible.
 # NO1 run-of-river is omitted until MTU-aligned availability/realized output exists.
 
 generators:
   # NO1 - Øst-Norge
-  - id: "GEN_NO1_HYDRO"
+  - id: "GEN_NO1_HYDRO_A"
     node: "NO1"
     fuel_type: "hydro_reservoir"
-    name: "NO1 Vannkraft Regulerbar"
-    capacity_mw: 2800.0
+    name: "NO1 Vannkraft Regulerbar — block A"
+    capacity_mw: 933.3333
     min_mw: 0.0
     marginal_cost_eur: 42.0  # Modellert vannverdi
+  - id: "GEN_NO1_HYDRO_B"
+    node: "NO1"
+    fuel_type: "hydro_reservoir"
+    name: "NO1 Vannkraft Regulerbar — block B"
+    capacity_mw: 933.3333
+    min_mw: 0.0
+    marginal_cost_eur: 42.0
+  - id: "GEN_NO1_HYDRO_C"
+    node: "NO1"
+    fuel_type: "hydro_reservoir"
+    name: "NO1 Vannkraft Regulerbar — block C"
+    capacity_mw: 933.3333
+    min_mw: 0.0
+    marginal_cost_eur: 42.0
   - id: "GEN_NO1_THERMAL"
     node: "NO1"
     fuel_type: "thermal_waste"
@@ -22,13 +39,27 @@ generators:
     marginal_cost_eur: 65.0
 
   # NO2 - Sør-Norge (hovedmagasiner og kabler til Europa)
-  - id: "GEN_NO2_HYDRO_LARGE"
+  - id: "GEN_NO2_HYDRO_LARGE_A"
     node: "NO2"
     fuel_type: "hydro_reservoir"
-    name: "NO2 Stor Vannkraft (Sira-Kvina/Ulla-Førre)"
-    capacity_mw: 6800.0
+    name: "NO2 Stor Vannkraft (Sira-Kvina/Ulla-Førre) — block A"
+    capacity_mw: 2266.6667
     min_mw: 0.0
     marginal_cost_eur: 48.0  # Koblet mot europeisk alternativverdi
+  - id: "GEN_NO2_HYDRO_LARGE_B"
+    node: "NO2"
+    fuel_type: "hydro_reservoir"
+    name: "NO2 Stor Vannkraft (Sira-Kvina/Ulla-Førre) — block B"
+    capacity_mw: 2266.6667
+    min_mw: 0.0
+    marginal_cost_eur: 48.0
+  - id: "GEN_NO2_HYDRO_LARGE_C"
+    node: "NO2"
+    fuel_type: "hydro_reservoir"
+    name: "NO2 Stor Vannkraft (Sira-Kvina/Ulla-Førre) — block C"
+    capacity_mw: 2266.6667
+    min_mw: 0.0
+    marginal_cost_eur: 48.0
   - id: "GEN_NO2_WIND"
     node: "NO2"
     fuel_type: "wind"
@@ -38,11 +69,25 @@ generators:
     marginal_cost_eur: 2.0
 
   # NO3 - Midt-Norge
-  - id: "GEN_NO3_HYDRO"
+  - id: "GEN_NO3_HYDRO_A"
     node: "NO3"
     fuel_type: "hydro_reservoir"
-    name: "NO3 Vannkraft Regulerbar"
-    capacity_mw: 3100.0
+    name: "NO3 Vannkraft Regulerbar — block A"
+    capacity_mw: 1033.3333
+    min_mw: 0.0
+    marginal_cost_eur: 36.0
+  - id: "GEN_NO3_HYDRO_B"
+    node: "NO3"
+    fuel_type: "hydro_reservoir"
+    name: "NO3 Vannkraft Regulerbar — block B"
+    capacity_mw: 1033.3333
+    min_mw: 0.0
+    marginal_cost_eur: 36.0
+  - id: "GEN_NO3_HYDRO_C"
+    node: "NO3"
+    fuel_type: "hydro_reservoir"
+    name: "NO3 Vannkraft Regulerbar — block C"
+    capacity_mw: 1033.3333
     min_mw: 0.0
     marginal_cost_eur: 36.0
   - id: "GEN_NO3_WIND_FOSEN"
@@ -87,13 +132,38 @@ generators:
     marginal_cost_eur: 2.0
 
   # NO5 - Vest-Norge
-  - id: "GEN_NO5_HYDRO"
+  - id: "GEN_NO5_HYDRO_A"
     node: "NO5"
     fuel_type: "hydro_reservoir"
-    name: "NO5 Vestlandsk Vannkraft (Aurland/Sima)"
-    capacity_mw: 5200.0
+    name: "NO5 Vestlandsk Vannkraft (Aurland/Sima) — block A"
+    capacity_mw: 1733.3333
+    min_mw: 0.0
+    marginal_cost_eur: 44.0
+  - id: "GEN_NO5_HYDRO_B"
+    node: "NO5"
+    fuel_type: "hydro_reservoir"
+    name: "NO5 Vestlandsk Vannkraft (Aurland/Sima) — block B"
+    capacity_mw: 1733.3333
+    min_mw: 0.0
+    marginal_cost_eur: 44.0
+  - id: "GEN_NO5_HYDRO_C"
+    node: "NO5"
+    fuel_type: "hydro_reservoir"
+    name: "NO5 Vestlandsk Vannkraft (Aurland/Sima) — block C"
+    capacity_mw: 1733.3333
     min_mw: 0.0
     marginal_cost_eur: 44.0
 
 parameters:
   load_shed_penalty_eur: 3000.0  # VOLL (Value of Lost Load)
+  # Water values: "fixed" uses the marginal_cost_eur above for reservoir hydro;
+  # "market_implied" shifts each zone's hydro ladder so its capacity-weighted
+  # mean equals the median of the zone's own day-ahead prices over D-7..D-1
+  # (only days published before the forecast origin). Override per run with the
+  # API field water_value_method or the env var GREENPULSE_WATER_VALUE_METHOD.
+  water_value_method: market_ladder  # chosen by the pre-registered 1-10 Dec 2026 backtest
+  water_value_window_days: 7
+  water_value_quantile: 0.5
+  # market_ladder: block j costs the quantile q_lo + m_j (q_hi - q_lo) of the
+  # window, m_j = capacity midpoint of the block in the zone's supply curve.
+  water_value_ladder_quantile_range: [0.1, 0.9]

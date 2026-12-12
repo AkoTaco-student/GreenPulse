@@ -58,6 +58,7 @@ def solve_approach_a(
             solver=solver,
             generator_available_capacity_mw=market.get("generator_available_capacity_mw", {}),
             hydro_cost_shifts=market.get("hydro_cost_shift_eur_mwh", {}),
+            generator_cost_overrides=market.get("generator_cost_override_eur_mwh", {}),
             wind_multiplier=float(market.get("scenario_wind_multiplier", 1.0)),
             ram_multiplier=float(market.get("scenario_ram_multiplier", 1.0)),
         )
@@ -98,7 +99,7 @@ def solve_approach_a(
         "interval_count": len(results),
         "feasible": feasible,
         "intervals": results,
-        "method_note": "Each 15-minute LP is independent. Hydro is represented by fixed opportunity-cost assumptions; there is no day-level water-energy coupling.",
+        "method_note": "Each 15-minute LP is independent. Hydro is represented by opportunity-cost assumptions (fixed or market-implied water values); there is no day-level water-energy coupling.",
     }
 
 

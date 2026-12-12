@@ -993,6 +993,9 @@ def _assemble_forecast_mtu(
                         "resolution_minutes": int(item["interval_minutes"]),
                         "published_at_utc": item.get("published_at_utc"),
                         "retrieved_at_utc": item.get("retrieved_at_utc"),
+                        "availability_basis": _available_at_timestamp(
+                            item, origin, delivery_day=effective_day, document_type="A69"
+                        )[1],
                         "unit": item.get("unit", "MAW"),
                     }
                     for psr, item in chosen_by_type.items()

@@ -12,7 +12,10 @@ from typing import Any
 
 from services.api.forecast_calendar import delivery_periods
 
-CACHE_SCHEMA_VERSION = 3
+# v4: A69 series carry `availability_basis`, which the vintage validator needs
+# to accept ENTSO-E records whose createdDateTime is the API response time.
+# v5: snapshots carry `hydro_inputs` (market-implied water values, NVE filling).
+CACHE_SCHEMA_VERSION = 5
 # Replay snapshots collected before the day-ahead-only change hold realised
 # A65/A16 load and A75/A16 wind. They carry no basis tag and are rejected.
 REPLAY_INPUT_BASIS = "DAY_AHEAD_ONLY_V1"

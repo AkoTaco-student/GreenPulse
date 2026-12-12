@@ -10305,8 +10305,8 @@
     "B": 480
   },
   "timings": {
-    "snapshot_cache_hit": false,
-    "collection_or_cache_load_seconds": 78.26713,
+    "snapshot_cache_hit": true,
+    "collection_or_cache_load_seconds": 0.590676,
     "collection_stages": {
       "parallel_source_collection_seconds": 76.851902,
       "prefetch_seconds": 29.225094,
@@ -10314,33 +10314,33 @@
       "market_input_seconds": 0.076426
     },
     "upstream_cache_stats": {
-      "jao_http_requests": 5,
-      "jao_domain_page_requests": 3,
-      "jao_monitor_requests": 2,
-      "jao_serialized_wait_seconds": 1.2491589589917567,
-      "jao_http_elapsed_seconds": 73.26524179098487,
+      "jao_http_requests": 0,
+      "jao_domain_page_requests": 0,
+      "jao_monitor_requests": 0,
+      "jao_serialized_wait_seconds": 0.0,
+      "jao_http_elapsed_seconds": 0.0,
       "monitor_cache_hits": 0,
       "hour_cache_hits": 0,
       "hour_fetches": 0,
       "hour_inflight_waits": 0,
       "day_cache_hits": 0,
-      "day_fetches": 1,
+      "day_fetches": 0,
       "day_inflight_waits": 0,
       "input_snapshot_cache_hits": 0,
       "entsoe_document_cache_hits": 0,
-      "entsoe_document_fetches": 8,
+      "entsoe_document_fetches": 0,
       "entsoe_document_inflight_waits": 0,
-      "entsoe_document_fetch_seconds": 82.44661258401175,
-      "a44_cache_hits": 5,
-      "a44_fetches": 12,
+      "entsoe_document_fetch_seconds": 0.0,
+      "a44_cache_hits": 0,
+      "a44_fetches": 0,
       "a44_inflight_waits": 0,
-      "a44_http_requests": 12,
-      "a44_http_elapsed_seconds": 139.1343987499713
+      "a44_http_requests": 0,
+      "a44_http_elapsed_seconds": 0.0
     },
-    "approach_b_seconds": 4.157707,
+    "approach_b_seconds": 4.015973,
     "approach_a_seconds": 0.0,
-    "solver_stage_seconds": 4.157804,
-    "total_seconds": 82.426238
+    "solver_stage_seconds": 4.016047,
+    "total_seconds": 4.60795
   },
   "models": {
     "A": {
@@ -118112,7 +118112,7 @@
           "start_utc": "2026-11-26T23:00:00Z",
           "end_utc": "2026-11-27T22:45:00Z",
           "input_interval_count": 96,
-          "elapsed_seconds": 4.157707,
+          "elapsed_seconds": 4.015973,
           "result": {
             "status": "optimal",
             "feasible": true,
@@ -118121,10 +118121,10 @@
             "model_scope": "NORWAY_ZONAL_DISPATCH_WITH_FORECAST_BOUNDARIES_AND_OPTIONAL_HYDRO_ENERGY_COUPLING",
             "solver": "MOSEK",
             "timings": {
-              "model_build_seconds": 0.264088,
-              "cvxpy_solve_wall_seconds": 3.685427,
+              "model_build_seconds": 0.411911,
+              "cvxpy_solve_wall_seconds": 3.397455,
               "solver_setup_seconds": null,
-              "solver_solve_seconds": 0.109765
+              "solver_solve_seconds": 0.102844
             },
             "objective_eur": -34242242.2306,
             "currency_unit": "EUR/MWh",
@@ -255987,7 +255987,7 @@
           }
         }
       ],
-      "elapsed_seconds": 4.157707
+      "elapsed_seconds": 4.015973
     }
   },
   "warnings": [

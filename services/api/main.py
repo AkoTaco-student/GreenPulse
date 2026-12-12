@@ -97,6 +97,10 @@ class DayAheadForecastRequest(BaseModel):
     mode: str = Field(default="FORECAST", description="FORECAST for tomorrow with a strict D-1 11:15-12:00 origin; REPLAY for today's delivery day with published day-ahead inputs.")
     scenario_id: str = Field(default="normal_base", description="Supported day-ahead scenarios: normal_base, cold_snap_winter, dry_year_low_inflow (tørrår) and grid_congestion_no1_no2 (flaskehals: published RAM x0.8).")
     refresh_inputs: bool = Field(default=False, description="Ignore the persisted day snapshot; recent in-process source-cache entries may still be reused.")
+    water_value_method: str | None = Field(
+        default=None,
+        description="fixed (assets.yaml), market_implied (median own-zone day-ahead price D-7..D-1) or market_ladder (block costs from quantiles of the same window). Default from config.",
+    )
 
 
 def _load_scenarios() -> list[dict[str, Any]]:
@@ -303,6 +307,8 @@ def start_day_ahead_forecast(request: DayAheadForecastRequest) -> dict[str, Any]
         raise HTTPException(status_code=422, detail=f"Unknown day-ahead scenario: {request.scenario_id}")
     if request.scenario_id not in {"normal_base", "cold_snap_winter", "dry_year_low_inflow", "grid_congestion_no1_no2"}:
         raise HTTPException(status_code=422, detail=f"Scenario {request.scenario_id} is not implemented for day-ahead dispatch.")
+    if request.water_value_method is not None and request.water_value_method.strip().lower() not in {"fixed", "market_implied", "market_ladder"}:
+        raise HTTPException(status_code=422, detail="water_value_method must be fixed, market_implied or market_ladder.")
     if mode == "FORECAST":
         try:
             origin = validate_pre_auction_origin(delivery_day, origin)
@@ -324,6 +330,7 @@ def start_day_ahead_forecast(request: DayAheadForecastRequest) -> dict[str, Any]
         max_workers=request.max_workers,
         mode=mode,
         refresh_inputs=request.refresh_inputs,
+        water_value_method=request.water_value_method,
     )
     return job
 

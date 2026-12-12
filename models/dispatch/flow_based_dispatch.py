@@ -45,6 +45,7 @@ class FlowBasedDispatchLP:
         market_inputs: dict[str, Any],
         demand_multipliers: dict[str, float] | None = None,
         hydro_cost_shifts: dict[str, float] | None = None,
+        generator_cost_overrides: dict[str, float] | None = None,
         generator_availability: dict[str, float] | None = None,
         generator_available_capacity_mw: dict[str, float] | None = None,
         wind_multiplier: float = 1.0,
@@ -127,7 +128,9 @@ class FlowBasedDispatchLP:
         for index, generator in enumerate(generators):
             generator_id = str(generator["id"])
             area = str(generator["node"])
-            cost = float(generator["marginal_cost_eur"])
+            # Market-implied ladder (if supplied) replaces the assets.yaml cost;
+            # scenario hydro shifts are added on top either way.
+            cost = float((generator_cost_overrides or {}).get(generator_id, generator["marginal_cost_eur"]))
             if "hydro" in str(generator["fuel_type"]).lower():
                 cost += float(hydro_shift.get(area, hydro_shift.get("ALL", 0.0)))
             factor = float(availability.get(generator_id, 1.0))

@@ -14,6 +14,11 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from models.dispatch.day_ahead_forecast import solve_approach_a, solve_approach_b
+from models.hydro.water_values import (
+    DEFAULT_LADDER_QUANTILE_RANGE, MARKET_LADDER_LABEL, WATER_VALUE_METHODS,
+    market_ladder_costs, reservoir_min_costs, reservoir_reference_costs, water_value_cost_shifts,
+)
+from services.api.hydro_inputs import configured_water_value_method, window_prices
 from models.grid.flow_based_domain import flow_based_cache_stats
 from services.api.forecast_calendar import (
     default_forecast_origin, delivery_periods, oslo_today, validate_pre_auction_origin,
@@ -89,6 +94,102 @@ def _apply_day_ahead_scenario(
         copy["market_inputs"] = market
         adjusted.append(copy)
     return adjusted
+
+
+def _apply_market_water_values(
+    intervals: list[dict[str, Any]], hydro_inputs: dict[str, Any] | None, method: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Shift each zone's hydro ladder onto its market-implied water value.
+
+    Works on copies. Uses the existing per-MTU ``hydro_cost_shift_eur_mwh``
+    input of both LPs, so the optimisation itself is unchanged. Scenario
+    shifts (e.g. Tørrår +30) are applied afterwards, on top of this value.
+    """
+    info: dict[str, Any] = {"method": method, "status": "FIXED_ASSETS_YAML"}
+    if method not in {"market_implied", "market_ladder"}:
+        return intervals, info
+    water_values = (hydro_inputs or {}).get("water_values")
+    if not water_values:
+        info["status"] = "NO_HYDRO_INPUTS_FALLBACK_TO_FIXED"
+        info["error"] = (hydro_inputs or {}).get("error")
+        return intervals, info
+    path = Path(__file__).resolve().parents[2] / "config" / "assets.yaml"
+    with path.open("r", encoding="utf-8") as source:
+        generators = [g for g in yaml.safe_load(source)["generators"] if g["node"] in AREAS]
+    references = reservoir_reference_costs(generators)
+    overrides: dict[str, float] = {}
+    ladders: dict[str, dict[str, float]] = {}
+    if method == "market_ladder":
+        # Each reservoir block gets its own quantile of the zone's window prices;
+        # no level shift is applied, so the NO4 floor of market_implied is not needed.
+        with path.open("r", encoding="utf-8") as source:
+            params = yaml.safe_load(source).get("parameters", {}) or {}
+        q_range = tuple(params.get("water_value_ladder_quantile_range", DEFAULT_LADDER_QUANTILE_RANGE))
+        for area, entry in water_values.items():
+            if entry.get("status") != "OK":
+                continue
+            blocks = [
+                g for g in generators
+                if g["node"] == area and "hydro" in str(g["fuel_type"]).lower()
+                and "run_of_river" not in str(g["fuel_type"]).lower()
+            ]
+            try:
+                ladder = market_ladder_costs(blocks, window_prices(area, entry.get("days_used", [])), quantile_range=q_range)
+            except Exception as error:  # missing cache and no network: zone keeps the level shift
+                info.setdefault("ladder_errors", {})[area] = f"{type(error).__name__}: {error}"[:200]
+                continue
+            if ladder:
+                ladders[area] = ladder
+                overrides.update(ladder)
+        shifts = water_value_cost_shifts(
+            {area: entry for area, entry in water_values.items() if area not in ladders},
+            references, reservoir_min_costs(generators),
+        )
+    else:
+        shifts = water_value_cost_shifts(water_values, references, reservoir_min_costs(generators))
+    window = (hydro_inputs or {}).get("window", {})
+    metadata = {
+        "method": water_values.get("NO1", {}).get("method"),
+        "latest_day_used": window.get("latest_day_used"),
+        # The collector drops every window day not published by the origin.
+        "only_origin_available_days_used": True,
+        "areas": {
+            area: {
+                "status": entry.get("status"),
+                "water_value_eur_mwh": entry.get("water_value_eur_mwh"),
+                "days_used": entry.get("days_used", []),
+                "applied": area in shifts,
+            }
+            for area, entry in water_values.items()
+        },
+    }
+    adjusted = []
+    for item in intervals:
+        copy = dict(item)
+        market = dict(item["market_inputs"])
+        cost_shift = dict(market.get("hydro_cost_shift_eur_mwh", {}))
+        for area, shift in shifts.items():
+            cost_shift[area] = float(cost_shift.get(area, 0.0)) + shift
+        market["hydro_cost_shift_eur_mwh"] = cost_shift
+        if overrides:
+            market["generator_cost_override_eur_mwh"] = {
+                **dict(market.get("generator_cost_override_eur_mwh", {})), **overrides
+            }
+        market["hydro_water_value_method"] = method
+        market["hydro_water_value_inputs"] = metadata
+        copy["market_inputs"] = market
+        adjusted.append(copy)
+    if method == "market_ladder":
+        metadata["method"] = MARKET_LADDER_LABEL
+    info.update(
+        status="APPLIED" if len(shifts) + len(ladders) == len(AREAS) else "PARTIAL_FALLBACK_TO_FIXED",
+        ladder_cost_eur_mwh=ladders,
+        water_value_eur_mwh={area: entry.get("water_value_eur_mwh") for area, entry in water_values.items()},
+        reference_cost_eur_mwh={area: round(value, 4) for area, value in references.items()},
+        cost_shift_eur_mwh=shifts,
+        window=window,
+    )
+    return adjusted, info
 
 
 def _feasible(result: dict[str, Any]) -> bool | None:
@@ -267,6 +368,7 @@ def run_both_day_ahead_models(
     refresh_inputs: bool = False,
     progress_callback: Progress | None = None,
     persist_snapshot: bool = False,
+    water_value_method: str | None = None,
 ) -> dict[str, Any]:
     """Collect inputs once, solve Approach B first, and use Approach A only for gaps."""
     mode = mode.upper()
@@ -275,6 +377,9 @@ def run_both_day_ahead_models(
     if mode == "REPLAY" and delivery_day != oslo_today():
         raise ValueError(f"REPLAY is only defined for today's Oslo delivery day ({oslo_today().isoformat()}).")
     scenario = _day_ahead_scenario(scenario_id)
+    water_value_method = (water_value_method or configured_water_value_method()).strip().lower()
+    if water_value_method not in WATER_VALUE_METHODS:
+        raise ValueError(f"water_value_method must be one of {WATER_VALUE_METHODS}.")
     origin = forecast_origin_utc or default_forecast_origin(delivery_day)
     if origin.tzinfo is None:
         raise ValueError("forecast_origin_utc must be timezone-aware.")
@@ -328,7 +433,10 @@ def run_both_day_ahead_models(
     }
 
     ready = [item for item in snapshot["intervals"] if item["ready"]]
-    solver_ready = _apply_day_ahead_scenario(ready, scenario)
+    valued_ready, water_value_info = _apply_market_water_values(
+        ready, snapshot.get("hydro_inputs"), water_value_method
+    )
+    solver_ready = _apply_day_ahead_scenario(valued_ready, scenario)
     hydro = {"daily_hydro_energy_budget_mwh": daily_hydro_energy_budget_mwh} if daily_hydro_energy_budget_mwh else {}
 
     solver_started = time.perf_counter()
@@ -414,6 +522,7 @@ def run_both_day_ahead_models(
             "missing_intervals_utc": missing,
         },
         "errors_by_mtu": snapshot["errors_by_mtu"],
+        "source_errors": snapshot.get("source_errors", {}),
         "readiness_by_mtu": snapshot["readiness_by_mtu"],
         "model_price_records": records,
         "model_price_record_counts": {name: len(rows) for name, rows in records.items()},
@@ -428,7 +537,19 @@ def run_both_day_ahead_models(
             "total_seconds": round(time.perf_counter() - total_started, 6),
         },
         "models": models,
+        "water_value_method": water_value_method,
+        "water_values": water_value_info,
+        "hydro_inputs": snapshot.get("hydro_inputs"),
         "warnings": [
+            (
+                (
+                    "Reservoir hydro uses a market-implied supply ladder (quantiles of each zone's own day-ahead price, D-7..D-1)."
+                    if water_value_method == "market_ladder"
+                    else "Reservoir hydro uses market-implied water values (median of each zone's own day-ahead price, D-7..D-1)."
+                )
+                if water_value_info.get("status") in {"APPLIED", "PARTIAL_FALLBACK_TO_FIXED"}
+                else "Reservoir hydro uses the fixed water values in config/assets.yaml."
+            ),
             "B is the primary coupled model; A is used only for ready MTUs not covered by B.",
             f"Scenario assumptions applied: {scenario.get('name', scenario_id)}.",
             "Wind is capped by the A69/A01 day-ahead MTU forecast (realised A75/A16 is never a model input); missing wind blocks the affected MTU.",
@@ -441,7 +562,7 @@ def run_both_day_ahead_models(
         forecast_dir = root / "data" / "processed" / "forecasts"
         forecast_dir.mkdir(parents=True, exist_ok=True)
         tag = snapshot["forecast_origin_utc"].replace(":", "").replace("-", "")
-        result_file = forecast_dir / f"{delivery_day.isoformat()}_origin_{tag}_{scenario_id}_results.json"
+        result_file = forecast_dir / f"{delivery_day.isoformat()}_origin_{tag}_{scenario_id}_{mode.lower()}_wv-{water_value_method}_results.json"
         result_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         result["result_path"] = str(result_file.relative_to(root))
     return result

@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import math
 import os
+import random
 import ssl
 import time
 import urllib.error
@@ -18,7 +19,9 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from typing import Callable
 
-TRANSIENT_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
+# 520-524 and 599 are gateway/proxy timeouts (ENTSO-E's uu-gateway returns 599
+# "connectTimeout" under load); they are as transient as a 504.
+TRANSIENT_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 599}
 
 
 def _default_ssl_context() -> ssl.SSLContext | None:
@@ -83,7 +86,14 @@ def read_url(
                 with opener(request, timeout=timeout_seconds) as response:  # type: ignore[attr-defined]
                     return response.read()
         except urllib.error.HTTPError as error:
-            body = error.read(2048).decode("utf-8", errors="replace")
+            raw = error.read(65536)
+            if raw[:2] == b"\x1f\x8b":
+                try:
+                    import gzip
+                    raw = gzip.decompress(raw)
+                except OSError:
+                    pass
+            body = raw[:2048].decode("utf-8", errors="replace")
             last_error = RuntimeError(f"{source_label} HTTP {error.code}: {body}")
             if error.code not in TRANSIENT_HTTP_STATUS or attempt >= retries:
                 raise last_error from error
@@ -94,6 +104,6 @@ def read_url(
                 raise RuntimeError(f"{source_label} request failed after {attempt + 1} attempt(s): {error}") from error
             delay = None
         if delay is None:
-            delay = min(8.0, 1.5 * (2 ** attempt))
+            delay = min(60, 5 * 3**attempt) + random.uniform(0, 2)
         time.sleep(delay)
     raise RuntimeError(f"{source_label} request failed: {last_error}")

@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from models.grid.flow_based_domain import fetch_flow_based_domain_batch
 from services.api.forecast_calendar import default_forecast_origin, delivery_periods
+from services.api.hydro_inputs import collect_hydro_inputs
 from services.api.market_inputs import (
     fetch_flow_based_forecast_inputs_batch,
     fetch_flow_based_market_inputs_batch,
@@ -106,7 +107,7 @@ def collect_day_ahead_inputs(
     # JAO domains and ENTSO-E sources are independent. Fetch them concurrently
     # so solver start is gated by the slower source, not the sum of both waits.
     stage_started = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=2) as stage_pool:
+    with ThreadPoolExecutor(max_workers=3) as stage_pool:
         source_function = (
             prefetch_day_ahead_forecast_sources if mode == "FORECAST"
             else prefetch_replay_market_sources
@@ -119,12 +120,22 @@ def collect_day_ahead_inputs(
         domain_future = stage_pool.submit(
             _timed_call, fetch_flow_based_domain_batch, periods, None if mode == "REPLAY" else origin
         )
-        domains, jao_elapsed = domain_future.result()
         prefetched, prefetch_elapsed = source_future.result()
+        # Market-implied water values (D-7..D-1 own-zone A44) and NVE reservoir
+        # filling. Started only after the load/wind/boundary prefetch so the
+        # extra A44 requests never compete with the inputs that gate an MTU.
+        # Never blocks an MTU: failures are recorded on the snapshot.
+        hydro_future = stage_pool.submit(_timed_call, collect_hydro_inputs, delivery_day, origin)
+        domains, jao_elapsed = domain_future.result()
+        try:
+            hydro_inputs, hydro_elapsed = hydro_future.result()
+        except Exception as error:
+            hydro_inputs, hydro_elapsed = {"error": f"{type(error).__name__}: {error}"[:300]}, 0.0
 
     timings["parallel_source_collection_seconds"] = round(time.perf_counter() - stage_started, 6)
     timings["prefetch_seconds"] = round(prefetch_elapsed, 6)
     timings["jao_domain_seconds"] = round(jao_elapsed, 6)
+    timings["hydro_inputs_seconds"] = round(hydro_elapsed, 6)
 
     zones_by_mtu: dict[str, list[str]] = {}
     for period in periods:
@@ -210,4 +221,7 @@ def collect_day_ahead_inputs(
         "readiness_by_mtu": readiness_by_mtu,
         "errors_by_mtu": errors_by_mtu,
         "collection_timings": timings,
+        "hydro_inputs": hydro_inputs,
+        # Upstream ENTSO-E errors behind MISSING_* readiness reasons (diagnostics).
+        "source_errors": dict((prefetched or {}).get("errors") or {}) if isinstance(prefetched, dict) else {},
     }

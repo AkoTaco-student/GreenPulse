@@ -8,13 +8,16 @@ validated before its CNECs are grouped and shared across the day's MTUs.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
+import os
 import threading
 import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -50,8 +53,17 @@ JAO_MIN_REQUEST_INTERVAL_SECONDS = max(
 )
 # The JAO endpoint supports large Take values. A delivery-day batch typically
 # fits in 2-4 pages, instead of one serialized request for every UTC hour.
-JAO_PAGE_SIZE = env_int("GREENPULSE_JAO_PAGE_SIZE", 50000, maximum=100000)
+# 50000-row pages tend to time out or HTTP 500 at JAO; ~12500 rows took ~20 s.
+JAO_PAGE_SIZE = env_int("GREENPULSE_JAO_PAGE_SIZE", 12500, maximum=100000)
+# Raw finalComputation pages are checkpointed here so a failed day download
+# resumes from the last good Skip instead of starting over.
+JAO_PAGE_CACHE_DIR = Path(os.getenv(
+    "GREENPULSE_JAO_PAGE_CACHE_DIR",
+    str(Path(__file__).resolve().parents[2] / "data" / "jao_pages"),
+))
 JAO_MAX_PAGES = env_int("GREENPULSE_JAO_MAX_PAGES", 24, maximum=40)
+# Largest Take that completed without falling back (None = not learned yet).
+_LEARNED_PAGE_SIZE: int | None = None
 DAY_CACHE_TTL_SECONDS = 300.0
 HOUR_CACHE_TTL_SECONDS = 300.0  # retained for the single-hour compatibility path
 MONITOR_CACHE_TTL_SECONDS = 60.0
@@ -136,8 +148,14 @@ def _request_json(
     *,
     source_label: str,
     timeout_seconds: float = JAO_TIMEOUT_SECONDS,
+    retries: int | None = None,
 ) -> Any:
-    """Issue one serialized JAO GET request with bounded retry behaviour."""
+    """Issue one serialized JAO GET request with bounded retry behaviour.
+
+    `retries=None` uses JAO_RETRIES. The day-page loop passes 0 for oversized
+    pages so a timeout falls back to a smaller Take at once instead of first
+    waiting out timeout x (retries + 1).
+    """
     global _API_LAST_REQUEST_FINISHED
     request_url = f"{url}?{urllib.parse.urlencode(query)}"
     request = urllib.request.Request(
@@ -164,7 +182,7 @@ def _request_json(
             body = read_url(
                 request,
                 timeout_seconds=timeout_seconds,
-                retries=JAO_RETRIES,
+                retries=JAO_RETRIES if retries is None else retries,
                 source_label=source_label,
             )
         finally:
@@ -357,15 +375,39 @@ def _fetch_hour(
             _HOUR_INFLIGHT.pop(key, None)
 
 
+def _page_cache_dir(
+    day_start_utc: datetime,
+    day_end_utc: datetime,
+    publication_signature: tuple[Any, ...] | None,
+) -> Path | None:
+    """Checkpoint folder for one delivery day and one verified JAO publication.
+
+    No signature means the publication is unverified, so nothing is cached.
+    A new JAO publication gets a new folder, so stale pages are never mixed in.
+    """
+    if publication_signature is None:
+        return None
+    digest = hashlib.sha1(repr(publication_signature).encode("utf-8")).hexdigest()[:12]
+    day_label = _utc(day_start_utc).strftime("%Y%m%dT%H%MZ")
+    return JAO_PAGE_CACHE_DIR / f"{day_label}_{digest}"
+
+
 def _fetch_day_uncached(
     day_start_utc: datetime,
     day_end_utc: datetime,
     timeout_seconds: float = JAO_TIMEOUT_SECONDS,
+    *,
+    publication_signature: tuple[Any, ...] | None = None,
 ) -> dict[str, Any]:
     """Fetch the full Oslo delivery-day JAO domain in a few paginated calls."""
     from models.grid.jao_domain_pages import fetch_day_uncached
 
-    return fetch_day_uncached(
+    global _LEARNED_PAGE_SIZE
+    # Start at twice the Take that worked last time (capped by JAO_PAGE_SIZE):
+    # a slow oversized request is not repeated on every run, but one bad run
+    # no longer locks the process at the smallest page size forever.
+    start_size = min(JAO_PAGE_SIZE, 2 * _LEARNED_PAGE_SIZE) if _LEARNED_PAGE_SIZE else JAO_PAGE_SIZE
+    result = fetch_day_uncached(
         day_start_utc,
         day_end_utc,
         timeout_seconds=timeout_seconds,
@@ -375,9 +417,13 @@ def _fetch_day_uncached(
         parse_publication_utc=_parse_publication_utc,
         parse_nonnegative_int=_parse_nonnegative_int,
         normalize_records=normalize_jao_records,
-        page_size=JAO_PAGE_SIZE,
+        page_size=start_size,
         max_pages=JAO_MAX_PAGES,
+        page_cache_dir=_page_cache_dir(day_start_utc, day_end_utc, publication_signature),
     )
+    used = int(result.get("page_size_used") or start_size)
+    _LEARNED_PAGE_SIZE = used if used < JAO_PAGE_SIZE else None
+    return result
 
 
 def _fetch_day(
@@ -409,7 +455,9 @@ def _fetch_day(
 
     try:
         _bump_cache_stat("day_fetches")
-        result = _fetch_day_uncached(start, end, timeout_seconds)
+        result = _fetch_day_uncached(
+            start, end, timeout_seconds, publication_signature=publication_signature
+        )
         if result.get("dataset_complete") is True:
             with _HOUR_LOCK:
                 _DAY_CACHE[key] = (time.monotonic() + DAY_CACHE_TTL_SECONDS, result)
