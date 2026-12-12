@@ -157,6 +157,7 @@ public slots:
     void setDataSourceMode(const QString& mode);
     void toggleDataSourceMode();
     void setSourceStatus(const QString& status);
+    void setModelRunError(const QString& error);
     void reset();
 
 private slots:

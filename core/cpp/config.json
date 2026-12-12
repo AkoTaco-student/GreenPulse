@@ -7,6 +7,10 @@
         {
             "path": "/Users/akotaco/Power Market Analysis/greenpulse/core/cpp/waterfall.mkv",
             "display_seconds": 60
+        },
+        {
+            "path": "/Users/akotaco/Power Market Analysis/greenpulse/core/cpp/stream.mkv",
+            "display_seconds": 60
         }
     ],
     "display_seconds": 0,

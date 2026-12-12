@@ -44,6 +44,7 @@ int main(int argc, char *argv[]) {
     StatnettClient statnett;
     QObject::connect(&statnett, &StatnettClient::telemetryReceived, player.metadata(), &MetadataStore::update);
     QObject::connect(&statnett, &StatnettClient::fetchError, player.metadata(), &MetadataStore::setSourceStatus);
+    QObject::connect(&statnett, &StatnettClient::modelRunError, player.metadata(), &MetadataStore::setModelRunError);
     QObject::connect(player.metadata(), &MetadataStore::scenarioRequested,
                      &statnett, [&statnett, &player](const QString& scenarioId) {
         statnett.fetchModelledDispatchForMode(scenarioId, player.metadata()->dayAheadMode());

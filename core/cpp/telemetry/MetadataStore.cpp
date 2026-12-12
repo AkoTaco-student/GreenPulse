@@ -310,6 +310,17 @@ void MetadataStore::setSourceStatus(const QString& status)
     emit changed();
 }
 
+void MetadataStore::setModelRunError(const QString& error)
+{
+    {
+        QMutexLocker lock(&m_mutex);
+        // Shown in the model panel until the next successful run overwrites it.
+        m_data.modelBasisExplanation = QStringLiteral("⚠ %1").arg(error);
+        m_data.sourceStatus = error;
+    }
+    emit changed();
+}
+
 void MetadataStore::reset()
 {
     {

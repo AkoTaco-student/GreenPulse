@@ -30,6 +30,8 @@ signals:
     void telemetryReceived(const GridTelemetry& telemetry);
     void rawDataReceived(const QString& endpoint, const QByteArray& data);
     void fetchError(const QString& error);
+    // Day-ahead model run produced no usable prices; shown persistently in the model panel.
+    void modelRunError(const QString& error);
 
 private:
     void onPricesReply(QNetworkReply* reply);

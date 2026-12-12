@@ -42,11 +42,16 @@ void StatnettClient::fetchModelledDispatchForMode(const QString& scenarioId, con
     m_currentDayAheadMode = mode;
 
     const QTimeZone oslo(QByteArrayLiteral("Europe/Oslo"));
-    // REPLAY always models today's Oslo delivery day. FORECAST models tomorrow
-    // (D+1): the API holds the job in WAITING_FOR_FORECAST_ORIGIN until the
-    // 11:15-12:00 Oslo information window on D-1 opens.
-    const QDate todayOslo = QDateTime::currentDateTimeUtc().toTimeZone(oslo).date();
-    const QDate deliveryDate = (mode == QStringLiteral("FORECAST")) ? todayOslo.addDays(1) : todayOslo;
+    // REPLAY always models today's Oslo delivery day. FORECAST models the latest
+    // delivery day whose information cutoff (11:15 Oslo on D-1) has passed:
+    // before 11:15 that is today (issued yesterday 11:15), from 11:15 it is
+    // tomorrow. The cutoff window itself is unchanged.
+    const QDateTime nowOslo = QDateTime::currentDateTimeUtc().toTimeZone(oslo);
+    const QDate todayOslo = nowOslo.date();
+    const bool cutoffPassedToday = nowOslo.time() >= QTime(11, 15);
+    const QDate deliveryDate = (mode == QStringLiteral("FORECAST"))
+        ? (cutoffPassedToday ? todayOslo.addDays(1) : todayOslo)
+        : todayOslo;
     startDayAheadForecast(deliveryDate, scenarioId, mode);
 }
 
@@ -168,6 +173,7 @@ void StatnettClient::pollDayAheadForecastJob(
         m_dayAheadRequestActive = false;
         m_dayAheadJobStartedUtc = QDateTime();
         emit fetchError(QStringLiteral("Day-ahead forecast job exceeded the 10-minute client polling window."));
+        emit modelRunError(QStringLiteral("Modellkjøringen ble ikke ferdig innen 10 minutter."));
         return;
     }
     QUrl url = m_apiBaseUrl;
@@ -246,6 +252,8 @@ void StatnettClient::onDayAheadJobReply(
             .arg(deliveryDay.toString(Qt::ISODate)).arg(errors.size());
         emit telemetryReceived(m_latestTelemetry);
         emit fetchError(m_latestTelemetry.sourceStatus);
+        emit modelRunError(QStringLiteral("Inputdata ufullstendige for %1 kvarter; se API-loggen (errors_by_mtu).")
+            .arg(errors.size()));
         qWarning().noquote() << "[cvxpy:day-ahead-readiness] status=INPUTS_INCOMPLETE"
                              << "delivery_day=" << deliveryDay.toString(Qt::ISODate)
                              << "errors_by_mtu=" << errors;
@@ -254,13 +262,19 @@ void StatnettClient::onDayAheadJobReply(
     if (status == QStringLiteral("FAILED") || result.isEmpty()) {
         const QString detail = root.value(QStringLiteral("error")).toString();
         emit fetchError(QStringLiteral("Day-ahead forecast job failed: %1").arg(detail));
+        emit modelRunError(QStringLiteral("Modellkjøringen feilet: %1")
+            .arg(detail.isEmpty() ? QStringLiteral("tomt resultat") : detail.left(240)));
         return;
     }
     if (status != QStringLiteral("SOLVED")
         && status != QStringLiteral("SOLVED_PARTIAL")
         && status != QStringLiteral("SOLVED_WITH_INFEASIBILITY")
-        && status != QStringLiteral("SOLVED_WITH_UNKNOWN_FEASIBILITY")) {
+        && status != QStringLiteral("SOLVED_WITH_UNKNOWN_FEASIBILITY")
+        // Some blocks failed the post-solve checks; the API has already dropped
+        // their prices, so the remaining records are valid and can be shown.
+        && status != QStringLiteral("SOLVED_WITH_NUMERICAL_VIOLATIONS")) {
         emit fetchError(QStringLiteral("Day-ahead forecast ended with unexpected status: %1").arg(status));
+        emit modelRunError(QStringLiteral("Uventet status fra modellen: %1").arg(status));
         return;
     }
     acceptDayAheadForecastResult(result, scenarioId);

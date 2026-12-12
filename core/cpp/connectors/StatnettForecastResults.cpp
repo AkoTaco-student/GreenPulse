@@ -6,6 +6,7 @@
 #include <QJsonValue>
 #include <QMap>
 #include <QSet>
+#include <QStringList>
 #include <QVariantMap>
 #include <cmath>
 #include <limits>
@@ -109,6 +110,8 @@ void StatnettClient::acceptDayAheadForecastResult(const QJsonObject& result, con
     if (result.value(QStringLiteral("interval_count")).toInt() < 1 || (recordsA.isEmpty() && recordsB.isEmpty())) {
         emit fetchError(QStringLiteral("Day-ahead %1 calculation returned no modelled price records.")
             .arg(m_currentDayAheadMode.toLower()));
+        emit modelRunError(QStringLiteral("Ingen modellpriser: verken A eller B leverte gyldige kvarter (status %1).")
+            .arg(result.value(QStringLiteral("status")).toString()));
         return;
     }
 
@@ -116,6 +119,7 @@ void StatnettClient::acceptDayAheadForecastResult(const QJsonObject& result, con
     const ParsedForecastSeries seriesB = parseForecastSeries(recordsB, QStringLiteral("Approach B"));
     if (!seriesA.valid || !seriesB.valid) {
         emit fetchError(!seriesA.valid ? seriesA.error : seriesB.error);
+        emit modelRunError(!seriesA.valid ? seriesA.error : seriesB.error);
         return;
     }
 
@@ -168,10 +172,65 @@ void StatnettClient::acceptDayAheadForecastResult(const QJsonObject& result, con
             }
         }
     }
-    const QString hydroMode = bModel.value(QStringLiteral("hydro_coupling_mode")).toString();
+    // hydro_coupling_mode is reported per solved block, not on the model object.
+    QString hydroMode = bModel.value(QStringLiteral("hydro_coupling_mode")).toString();
+    if (hydroMode.isEmpty()) {
+        const QJsonArray blocks = bModel.value(QStringLiteral("block_results")).toArray();
+        if (!blocks.isEmpty())
+            hydroMode = blocks.first().toObject().value(QStringLiteral("result")).toObject()
+                .value(QStringLiteral("hydro_coupling_mode")).toString();
+    }
     m_latestTelemetry.modelBasisExplanation = QStringLiteral(
         "Approach B is the primary multi-period LP; A fills gaps. Hydro coupling: %1.")
         .arg(hydroMode.isEmpty() ? QStringLiteral("not reported") : hydroMode);
+
+    // Water values used by the LP and NVE reservoir filling (context only).
+    static const QStringList areas = {QStringLiteral("NO1"), QStringLiteral("NO2"), QStringLiteral("NO3"),
+                                      QStringLiteral("NO4"), QStringLiteral("NO5")};
+    const QJsonObject waterValues = result.value(QStringLiteral("water_values")).toObject();
+    const QString waterStatus = waterValues.value(QStringLiteral("status")).toString();
+    if (waterStatus == QStringLiteral("APPLIED") || waterStatus == QStringLiteral("PARTIAL_FALLBACK_TO_FIXED")) {
+        const QJsonObject values = waterValues.value(QStringLiteral("water_value_eur_mwh")).toObject();
+        QStringList parts;
+        for (const QString& area : areas) {
+            const QJsonValue value = values.value(area);
+            if (value.isDouble())
+                parts << QStringLiteral("%1 %2").arg(area).arg(value.toDouble(), 0, 'f', 0);
+        }
+        const bool ladder = result.value(QStringLiteral("water_value_method")).toString() == QStringLiteral("market_ladder");
+        m_latestTelemetry.modelBasisExplanation += (ladder
+            ? QStringLiteral(" Water value ladder (quantiles of 7-day prices; median, EUR/MWh): %1.")
+            : QStringLiteral(" Water value (market-implied, 7-day median, EUR/MWh): %1."))
+            .arg(parts.join(QStringLiteral(" · ")));
+    } else {
+        m_latestTelemetry.modelBasisExplanation += QStringLiteral(" Water value: fixed (assets.yaml).");
+    }
+    const QJsonObject reservoir = result.value(QStringLiteral("hydro_inputs")).toObject()
+        .value(QStringLiteral("reservoir")).toObject();
+    QStringList reservoirParts;
+    for (const QString& area : areas) {
+        const QJsonObject entry = reservoir.value(area).toObject();
+        if (entry.value(QStringLiteral("status")).toString() != QStringLiteral("OK"))
+            continue;
+        const QJsonValue deviation = entry.value(QStringLiteral("deviation_pp"));
+        reservoirParts << (deviation.isDouble()
+            ? QStringLiteral("%1 %2% (%3 pp)").arg(area)
+                  .arg(entry.value(QStringLiteral("filling_pct")).toDouble(), 0, 'f', 0)
+                  .arg(deviation.toDouble() >= 0 ? QStringLiteral("+%1").arg(deviation.toDouble(), 0, 'f', 0)
+                                                 : QString::number(deviation.toDouble(), 'f', 0))
+            : QStringLiteral("%1 %2%").arg(area)
+                  .arg(entry.value(QStringLiteral("filling_pct")).toDouble(), 0, 'f', 0));
+    }
+    if (!reservoirParts.isEmpty())
+        m_latestTelemetry.modelBasisExplanation += QStringLiteral(
+            " Reservoir vs 20-y median (NVE, week %1): %2.")
+            .arg(reservoir.value(QStringLiteral("NO1")).toObject().value(QStringLiteral("iso_week")).toInt())
+            .arg(reservoirParts.join(QStringLiteral(" · ")));
+    if (result.value(QStringLiteral("status")).toString() == QStringLiteral("SOLVED_WITH_NUMERICAL_VIOLATIONS")) {
+        m_latestTelemetry.modelBasisExplanation += QStringLiteral(
+            " ⚠ Some B blocks failed post-solve checks and were dropped (A=%1, B=%2 price records).")
+            .arg(recordsA.size()).arg(recordsB.size());
+    }
     m_latestTelemetry.bindingConstraint = bindingText;
     m_latestTelemetry.sourceStatus = QStringLiteral("Day-ahead forecast loaded: %1 received MTUs, %2 ready, %3 missing; A=%4 price records, B=%5 price records")
         .arg(receivedIntervals).arg(readyIntervals).arg(missingIntervals)
