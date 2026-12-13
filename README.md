@@ -1,7 +1,5 @@
 # GreenPulse
 
-GreenPulse is a student project exploring **Nordic electricity-market modelling**. It combines market data, flow-based constraints and linear optimization in a small desktop application.
-
 ![GreenPulse dashboard](images/kaldfront.png)
 
 
@@ -109,14 +107,3 @@ The dashboard bridges **market clearing** (day-ahead/15-min financial dispatch) 
   * Graceful solver fallback chain (`Requested -> MOSEK -> HiGHS`).
   * Post-solve verification checks power-balance residuals, JAO net-position residuals, CNEC violations, and ramping violations against strict tolerances (`0.01 MW`).
   * Explicitly flags dual non-uniqueness under LP degeneracy when reporting binding CNEC shadow prices.
-
----
-
-## 7. Quick Interview Cheat Sheet (Questions to Expect)
-
-1. **"How do you compute nodal prices in your LP?"**
-   * *Answer:* They are the shadow prices (dual variables) on the zonal power-balance equality constraints (`demand - shed - local_gen + net_position == 0`), divided by `delta_t_h = 0.25` to convert from `EUR/MW per 15-min interval` to `EUR/MWh`.
-2. **"Why did you build both Approach A and Approach B?"**
-   * *Answer:* Approach B captures true inter-temporal physics—SDAC 15-minute ramping and daily hydro energy budgets—but requires a complete, contiguous, vintage-verified day. Approach A provides fault-tolerant interval-by-interval fallback if upstream ENTSO-E or JAO data has gaps.
-3. **"What would you build next if you joined Volue?"**
-   * *Answer:* Replace static `marginal_cost_eur` hydro assumptions with piecewise-linear water-value curves derived from reservoir state, and co-optimize FCR/aFRR reserve capacity alongside day-ahead energy dispatch.
